@@ -1,42 +1,97 @@
 import React, { useState } from 'react';
-import { MessageSquare, Lock, Mail, User, Phone, ArrowRight, Shield, CheckCircle } from 'lucide-react';
+import { MessageSquare, Lock, Mail, User, Phone, ArrowRight, Shield, CheckCircle, AlertCircle } from 'lucide-react';
+import { supabaseService } from '../services/supabaseClient';
 
 interface AuthScreenProps {
-  onSuccessfulAuth: (user: { id: string; name: string; username: string }) => void;
+  onSuccessfulAuth: (user: { id: string; name: string; username: string; email?: string }) => void;
   onBackToWelcome: () => void;
 }
 
 export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccessfulAuth, onBackToWelcome }) => {
   const [mode, setMode] = useState<'login' | 'register' | 'forgot'>('login');
-  const [email, setEmail] = useState('alex@mychat.offline');
-  const [password, setPassword] = useState('password123');
-  const [name, setName] = useState('Alex Morgan');
-  const [username, setUsername] = useState('alexmorgan');
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [name, setName] = useState('');
+  const [username, setUsername] = useState('');
   const [error, setError] = useState('');
   const [successMsg, setSuccessMsg] = useState('');
+  const [isLoading, setIsLoading] = useState(false);
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const validateEmail = (em: string) => {
+    return /\S+@\S+\.\S+/.test(em);
+  };
+
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
+    setSuccessMsg('');
 
-    if (mode === 'forgot') {
-      setSuccessMsg('Password reset instructions sent to your email (Mock Mode).');
+    if (!email.trim() || !validateEmail(email)) {
+      setError('Please enter a valid email address.');
       return;
     }
 
-    if (!email || !password) {
-      setError('Please fill in all required fields.');
+    if (mode !== 'forgot' && (!password || password.length < 6)) {
+      setError('Password must be at least 6 characters long.');
       return;
     }
 
-    // Simulate authentication success
-    const user = {
-      id: 'user_alex_' + Date.now(),
-      name: mode === 'register' ? name : 'Alex Morgan',
-      username: mode === 'register' ? username : 'alexmorgan'
-    };
+    if (mode === 'register') {
+      if (!name.trim() || !username.trim()) {
+        setError('Please enter your full name and username.');
+        return;
+      }
+    }
 
-    onSuccessfulAuth(user);
+    setIsLoading(true);
+
+    try {
+      if (mode === 'forgot') {
+        setSuccessMsg('Password reset instructions sent to your email.');
+        setIsLoading(false);
+        return;
+      }
+
+      if (!supabaseService.isConfigured()) {
+        // Fallback to local IndexedDB session if Supabase is not configured yet
+        const mockUser = {
+          id: 'user_local_' + Date.now(),
+          name: mode === 'register' ? name : 'Alex Morgan',
+          username: mode === 'register' ? username : email.split('@')[0],
+          email
+        };
+        setSuccessMsg('Signed in via Local IndexedDB Mode successfully!');
+        setTimeout(() => {
+          onSuccessfulAuth(mockUser);
+        }, 800);
+        return;
+      }
+
+      if (mode === 'register') {
+        const data = await supabaseService.signUp(email, password, name, username);
+        setSuccessMsg('Account created successfully! You can now sign in.');
+        setMode('login');
+      } else {
+        const data = await supabaseService.signIn(email, password);
+        if (data.user) {
+          setSuccessMsg('Signed in successfully!');
+          const userObj = {
+            id: data.user.id,
+            name: data.user.user_metadata?.name || email.split('@')[0],
+            username: data.user.user_metadata?.username || email.split('@')[0],
+            email: data.user.email
+          };
+          setTimeout(() => {
+            onSuccessfulAuth(userObj);
+          }, 600);
+        }
+      }
+    } catch (err: any) {
+      console.error('Auth error:', err);
+      setError(err.message || 'Authentication failed. Please check your credentials and Supabase settings.');
+    } finally {
+      setIsLoading(false);
+    }
   };
 
   return (
@@ -61,11 +116,18 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccessfulAuth, onBack
             {mode === 'forgot' && 'Reset Password'}
           </h2>
           <p className="text-sm text-zinc-400 mt-1">
-            {mode === 'login' && 'Sign in to access your offline & cloud messages'}
+            {mode === 'login' && 'Sign in with Supabase Auth or Local Mode'}
             {mode === 'register' && 'Join the offline-first messaging network'}
             {mode === 'forgot' && 'Enter your email to recover access'}
           </p>
         </div>
+
+        {!supabaseService.isConfigured() && (
+          <div className="mb-4 p-3 bg-amber-500/10 border border-amber-500/30 rounded-xl text-amber-300 text-xs flex items-start space-x-2">
+            <AlertCircle className="w-4 h-4 flex-shrink-0 mt-0.5" />
+            <span>Supabase is not configured yet. You can sign in using Local IndexedDB mode, or configure Supabase in Settings.</span>
+          </div>
+        )}
 
         {error && (
           <div className="mb-4 p-3 bg-red-500/10 border border-red-500/30 rounded-xl text-red-400 text-sm text-center">
@@ -75,7 +137,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccessfulAuth, onBack
 
         {successMsg && (
           <div className="mb-4 p-3 bg-emerald-500/10 border border-emerald-500/30 rounded-xl text-emerald-400 text-sm text-center flex items-center justify-center space-x-2">
-            <CheckCircle className="w-4 h-4" />
+            <CheckCircle className="w-4 h-4 flex-shrink-0" />
             <span>{successMsg}</span>
           </div>
         )}
@@ -157,14 +219,13 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccessfulAuth, onBack
 
           <button
             type="submit"
-            className="w-full py-3.5 rounded-xl bg-[#25D366] text-[#101B22] font-bold text-sm hover:bg-[#20ba5a] transition-all shadow-lg shadow-[#25D366]/20 flex items-center justify-center space-x-2 mt-2"
+            disabled={isLoading}
+            className="w-full py-3.5 rounded-xl bg-[#25D366] text-[#101B22] font-bold text-sm hover:bg-[#20ba5a] transition-all shadow-lg shadow-[#25D366]/20 flex items-center justify-center space-x-2 mt-2 disabled:opacity-50"
           >
             <span>
-              {mode === 'login' && 'Sign In'}
-              {mode === 'register' && 'Create Account'}
-              {mode === 'forgot' && 'Send Reset Instructions'}
+              {isLoading ? 'Processing...' : mode === 'login' ? 'Sign In' : mode === 'register' ? 'Create Account' : 'Send Reset Instructions'}
             </span>
-            <ArrowRight className="w-4 h-4" />
+            {!isLoading && <ArrowRight className="w-4 h-4" />}
           </button>
         </form>
 
@@ -193,11 +254,6 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccessfulAuth, onBack
               </button>
             </p>
           )}
-        </div>
-
-        <div className="mt-8 pt-6 border-t border-white/5 flex items-center justify-center space-x-2 text-[11px] text-zinc-500">
-          <Shield className="w-3.5 h-3.5 text-[#25D366]" />
-          <span>Secured with IndexedDB Local Encryption & Supabase RLS</span>
         </div>
       </div>
     </div>

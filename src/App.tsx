@@ -13,6 +13,7 @@ import { ContactsModal } from './components/ContactsModal';
 import { ProfileModal } from './components/ProfileModal';
 import { GroupCreateModal } from './components/GroupCreateModal';
 import { MessageSquare } from 'lucide-react';
+import { supabaseService } from './services/supabaseClient';
 
 export default function App() {
   const [currentView, setCurrentView] = useState<'welcome' | 'auth' | 'app'>('welcome');
@@ -34,12 +35,51 @@ export default function App() {
   const [activeCall, setActiveCall] = useState<{ type: 'audio' | 'video'; recipientName: string; recipientAvatar: string } | null>(null);
 
   useEffect(() => {
-    const initApp = async () => {
-      await seedInitialData(currentUserId);
-      await loadDbData();
+    const checkSessionAndInit = async () => {
+      // Check Supabase session
+      try {
+        const session = await supabaseService.getSession();
+        if (session?.user) {
+          const uId = session.user.id;
+          setCurrentUserId(uId);
+          setUserProfile({
+            id: uId,
+            name: session.user.user_metadata?.name || 'User',
+            username: session.user.user_metadata?.username || 'user',
+            phone: '',
+            avatar: 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=150',
+            about: 'Available',
+            status: 'online',
+            isOnline: true,
+            privacy: { lastSeenVisible: 'everyone', profilePhotoVisible: 'everyone', statusVisible: 'everyone', readReceipts: true }
+          });
+          await seedInitialData(uId);
+          await loadDbData();
+          setCurrentView('app');
+          return;
+        }
+      } catch (e) {
+        console.error('Session check error:', e);
+      }
+
+      // Check local stored user session
+      const storedUser = localStorage.getItem('mychat_current_user');
+      if (storedUser) {
+        try {
+          const parsed = JSON.parse(storedUser);
+          setCurrentUserId(parsed.id);
+          await seedInitialData(parsed.id);
+          await loadDbData();
+          setCurrentView('app');
+          return;
+        } catch (e) {
+          console.error(e);
+        }
+      }
     };
-    initApp();
-  }, [currentUserId]);
+
+    checkSessionAndInit();
+  }, []);
 
   const loadDbData = async () => {
     const profile = await db.userProfile.get(currentUserId);
@@ -52,7 +92,12 @@ export default function App() {
     setContacts(conts);
 
     const sets = await db.settings.get('main_settings');
-    if (sets) setSettings(sets);
+    if (sets) {
+      setSettings(sets);
+      if (sets.supabaseUrl && sets.supabaseAnonKey) {
+        supabaseService.updateCredentials(sets.supabaseUrl, sets.supabaseAnonKey);
+      }
+    }
 
     if (activeConversationId) {
       const msgs = await db.messages.where('conversationId').equals(activeConversationId).toArray();
@@ -68,6 +113,7 @@ export default function App() {
 
   const handleSuccessfulAuth = async (user: { id: string; name: string; username: string }) => {
     setCurrentUserId(user.id);
+    localStorage.setItem('mychat_current_user', JSON.stringify(user));
     await seedInitialData(user.id);
     await loadDbData();
     setCurrentView('app');
@@ -88,12 +134,32 @@ export default function App() {
       timestamp: new Date().toISOString(),
       status: 'sent',
       reactions: {},
-      syncStatus: navigator.onLine ? 'synced' : 'pending_sync',
+      syncStatus: navigator.onLine && supabaseService.isConfigured() ? 'synced' : 'pending_sync',
       replyTo: replyMsg ? { id: replyMsg.id, senderName: replyMsg.senderName || 'User', content: replyMsg.content } : undefined
     };
 
+    // Save to local IndexedDB immediately for offline-first responsiveness
     await db.messages.add(newMessage);
-    if (!navigator.onLine) {
+
+    // If Supabase is configured and online, push to Supabase
+    if (navigator.onLine && supabaseService.isConfigured()) {
+      try {
+        await supabaseService.sendMessage({
+          conversationId: activeConversationId,
+          senderId: userProfile.id,
+          type,
+          content
+        });
+      } catch (err) {
+        console.error('Failed to sync message to Supabase, queued locally:', err);
+        await db.syncQueue.add({
+          action: 'send_message',
+          payload: newMessage,
+          createdAt: new Date().toISOString(),
+          retryCount: 0
+        });
+      }
+    } else {
       await db.syncQueue.add({
         action: 'send_message',
         payload: newMessage,
@@ -139,7 +205,6 @@ export default function App() {
   };
 
   const handleStartChatWithContact = async (contact: Contact) => {
-    // Check if conversation already exists with this contact
     let existing = conversations.find(c => c.type === 'direct' && c.participants.includes(contact.userId));
     if (!existing) {
       const newConvId = 'conv_' + Date.now();
@@ -219,12 +284,9 @@ export default function App() {
 
   return (
     <div className="h-screen w-screen flex flex-col bg-[#111B21] text-white overflow-hidden">
-      {/* Offline Banner & Sync Indicator */}
       <OfflineIndicator onOpenOfflineModal={() => setShowSettings(true)} />
 
-      {/* Main Layout Container */}
       <div className="flex-1 flex overflow-hidden">
-        {/* Sidebar */}
         <Sidebar
           userProfile={userProfile}
           conversations={conversations}
@@ -238,7 +300,6 @@ export default function App() {
           onOpenProfile={() => setShowProfile(true)}
         />
 
-        {/* Active Chat Window or Welcome Screen */}
         {activeConv ? (
           <ChatWindow
             conversation={activeConv}
@@ -271,7 +332,6 @@ export default function App() {
         )}
       </div>
 
-      {/* Modals */}
       {showSettings && settings && (
         <SettingsView
           settings={settings}
@@ -280,6 +340,9 @@ export default function App() {
           onUpdateSettings={(newSets) => {
             setSettings(newSets);
             db.settings.put({ id: 'main_settings', ...newSets });
+            if (newSets.supabaseUrl && newSets.supabaseAnonKey) {
+              supabaseService.updateCredentials(newSets.supabaseUrl, newSets.supabaseAnonKey);
+            }
           }}
         />
       )}
