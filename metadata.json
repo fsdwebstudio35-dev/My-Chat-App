@@ -1,0 +1,6 @@
+{
+  "name": "MyChat Offline",
+  "description": "WhatsApp-inspired offline-first messaging platform with local IndexedDB storage, P2P Wi-Fi pairing, Supabase cloud sync, voice/video calls, and cross-platform support.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

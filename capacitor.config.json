@@ -1,0 +1,8 @@
+{
+  "appId": "com.mychat.offline",
+  "appName": "MyChat Offline",
+  "webDir": "dist",
+  "server": {
+    "androidScheme": "https"
+  }
+}
